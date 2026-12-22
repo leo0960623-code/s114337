@@ -4,10 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,13 +33,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +58,10 @@ data class AnimalItem(
     val label: String,
     val zhName: String,
     val drawableRes: Int
+)
+
+data class StrokePath(
+    val points: List<Offset>
 )
 
 class MainActivity : ComponentActivity() {
@@ -75,6 +89,18 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
 
     var selectedAnimal by remember { mutableStateOf(animals.first()) }
     var statusText by remember { mutableStateOf("請在畫布塗鴉，再按「辨識」") }
+
+    // 保存已完成的所有筆畫，以及目前正在畫的筆畫
+    val completedStrokes = remember { mutableStateListOf<StrokePath>() }
+    var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var strokeVersion by remember { mutableStateOf(0) }
+
+    fun clearCanvas() {
+        completedStrokes.clear()
+        currentPoints = emptyList()
+        strokeVersion++
+        statusText = "請在畫布塗鴉，再按「辨識」"
+    }
 
     Row(
         modifier = Modifier
@@ -137,7 +163,7 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
             }
         }
 
-        // 右側：按鈕列、提示文字與藍框畫布區
+        // 右側：按鈕列、提示文字與藍框自由塗鴉畫布
         Column(
             modifier = Modifier
                 .weight(0.70f)
@@ -148,16 +174,21 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = { /* 第 5 題接辨識 */ },
+                    onClick = {
+                        val hasDrawing = completedStrokes.isNotEmpty() || currentPoints.isNotEmpty()
+                        statusText = if (!hasDrawing) {
+                            "請先塗鴉"
+                        } else {
+                            "已準備辨識（第 5 題接模型）"
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5C5470))
                 ) {
                     Text(text = "辨識", color = Color.White)
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Button(
-                    onClick = {
-                        statusText = "請在畫布塗鴉，再按「辨識」"
-                    },
+                    onClick = { clearCanvas() },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5C5470))
                 ) {
                     Text(text = "清除", color = Color.White)
@@ -177,7 +208,77 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                     .fillMaxSize()
                     .background(Color(0xFFFAF7FF))
                     .border(BorderStroke(2.dp, Color.Blue))
-            )
+                    .clipToBounds()
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { offset ->
+                                    currentPoints = listOf(offset)
+                                    strokeVersion++
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    currentPoints = currentPoints + change.position
+                                    strokeVersion++
+                                },
+                                onDragEnd = {
+                                    if (currentPoints.isNotEmpty()) {
+                                        completedStrokes.add(StrokePath(currentPoints))
+                                        currentPoints = emptyList()
+                                        strokeVersion++
+                                    }
+                                },
+                                onDragCancel = {
+                                    currentPoints = emptyList()
+                                    strokeVersion++
+                                }
+                            )
+                        }
+                ) {
+                    // 讀取 strokeVersion 確保筆畫即時重繪
+                    @Suppress("UNUSED_EXPRESSION")
+                    strokeVersion
+
+                    val strokeStyle = Stroke(
+                        width = 8f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+
+                    for (stroke in completedStrokes) {
+                        val path = stroke.points.toComposePath()
+                        if (path != null) {
+                            drawPath(
+                                path = path,
+                                color = Color.Black,
+                                style = strokeStyle
+                            )
+                        }
+                    }
+
+                    val activePath = currentPoints.toComposePath()
+                    if (activePath != null) {
+                        drawPath(
+                            path = activePath,
+                            color = Color.Black,
+                            style = strokeStyle
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun List<Offset>.toComposePath(): Path? {
+    if (isEmpty()) return null
+    return Path().apply {
+        moveTo(first().x, first().y)
+        for (i in 1 until size) {
+            lineTo(this@toComposePath[i].x, this@toComposePath[i].y)
         }
     }
 }
