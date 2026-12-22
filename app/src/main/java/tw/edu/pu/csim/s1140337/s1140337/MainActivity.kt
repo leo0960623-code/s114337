@@ -32,6 +32,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +55,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.vision.digitalink.DigitalInkRecognition
+import com.google.mlkit.vision.digitalink.DigitalInkRecognitionModel
+import com.google.mlkit.vision.digitalink.DigitalInkRecognitionModelIdentifier
+import com.google.mlkit.vision.digitalink.DigitalInkRecognizerOptions
+import com.google.mlkit.vision.digitalink.Ink
 
 data class AnimalItem(
     val label: String,
@@ -60,8 +69,14 @@ data class AnimalItem(
     val drawableRes: Int
 )
 
+data class TimedPoint(
+    val x: Float,
+    val y: Float,
+    val timestampMs: Long
+)
+
 data class StrokePath(
-    val points: List<Offset>
+    val points: List<TimedPoint>
 )
 
 class MainActivity : ComponentActivity() {
@@ -70,7 +85,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color.White) {
-                    AnimalDoodleLayoutScreen(studentName = "賴鈺霖")
+                    AnimalDoodleScreen(studentName = "賴鈺霖")
                 }
             }
         }
@@ -78,7 +93,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AnimalDoodleLayoutScreen(studentName: String) {
+fun AnimalDoodleScreen(studentName: String) {
     val animals = remember {
         listOf(
             AnimalItem("fish", "幸福魚", R.drawable.fish),
@@ -89,17 +104,110 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
 
     var selectedAnimal by remember { mutableStateOf(animals.first()) }
     var statusText by remember { mutableStateOf("請在畫布塗鴉，再按「辨識」") }
+    var isModelReady by remember { mutableStateOf(false) }
+    var isRecognizing by remember { mutableStateOf(false) }
 
-    // 保存已完成的所有筆畫，以及目前正在畫的筆畫
     val completedStrokes = remember { mutableStateListOf<StrokePath>() }
-    var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var currentPoints by remember { mutableStateOf<List<TimedPoint>>(emptyList()) }
     var strokeVersion by remember { mutableStateOf(0) }
+
+    // 初始化 zxx-Zsym-x-autodraw 模型
+    val modelIdentifier = remember {
+        DigitalInkRecognitionModelIdentifier.fromLanguageTag("zxx-Zsym-x-autodraw")
+    }
+    val model = remember(modelIdentifier) {
+        modelIdentifier?.let { DigitalInkRecognitionModel.builder(it).build() }
+    }
+    val recognizer = remember(model) {
+        model?.let {
+            DigitalInkRecognition.getClient(
+                DigitalInkRecognizerOptions.builder(it).build()
+            )
+        }
+    }
+
+    LaunchedEffect(model) {
+        if (model == null) {
+            statusText = "找不到 autodraw 模型識別碼"
+            return@LaunchedEffect
+        }
+        val remoteModelManager = RemoteModelManager.getInstance()
+        remoteModelManager.isModelDownloaded(model)
+            .addOnSuccessListener { downloaded ->
+                if (downloaded) {
+                    isModelReady = true
+                } else {
+                    statusText = "下載 autodraw 辨識模型中..."
+                    remoteModelManager.download(model, DownloadConditions.Builder().build())
+                        .addOnSuccessListener {
+                            isModelReady = true
+                            statusText = "請在畫布塗鴉，再按「辨識」"
+                        }
+                        .addOnFailureListener { e ->
+                            statusText = "模型下載失敗：${e.message}"
+                        }
+                }
+            }
+            .addOnFailureListener { e ->
+                statusText = "檢查模型失敗：${e.message}"
+            }
+    }
+
+    DisposableEffect(recognizer) {
+        onDispose {
+            recognizer?.close()
+        }
+    }
 
     fun clearCanvas() {
         completedStrokes.clear()
         currentPoints = emptyList()
         strokeVersion++
         statusText = "請在畫布塗鴉，再按「辨識」"
+    }
+
+    fun recognizeDrawing() {
+        val allStrokes = buildList {
+            addAll(completedStrokes)
+            if (currentPoints.isNotEmpty()) {
+                add(StrokePath(currentPoints))
+            }
+        }
+        if (allStrokes.isEmpty()) {
+            statusText = "請先塗鴉"
+            return
+        }
+        if (recognizer == null || !isModelReady) {
+            statusText = "模型尚未就緒，請稍後再試"
+            return
+        }
+
+        val inkBuilder = Ink.builder()
+        for (stroke in allStrokes) {
+            val strokeBuilder = Ink.Stroke.builder()
+            for (pt in stroke.points) {
+                strokeBuilder.addPoint(Ink.Point.create(pt.x, pt.y, pt.timestampMs))
+            }
+            inkBuilder.addStroke(strokeBuilder.build())
+        }
+
+        isRecognizing = true
+        recognizer.recognize(inkBuilder.build())
+            .addOnSuccessListener { result ->
+                isRecognizing = false
+                val topLabel = result.candidates.firstOrNull()?.text?.trim().orEmpty()
+                if (topLabel.isEmpty()) {
+                    statusText = "無法辨識，請再試一次"
+                } else if (topLabel.equals(selectedAnimal.label, ignoreCase = true)) {
+                    statusText = "辨識結果: $topLabel，答對了！"
+                } else {
+                    statusText = "辨識結果: $topLabel，與題目不符！"
+                }
+            }
+            .addOnFailureListener { e ->
+                isRecognizing = false
+                statusText = "辨識失敗：${e.message}"
+            }
     }
 
     Row(
@@ -174,17 +282,11 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = {
-                        val hasDrawing = completedStrokes.isNotEmpty() || currentPoints.isNotEmpty()
-                        statusText = if (!hasDrawing) {
-                            "請先塗鴉"
-                        } else {
-                            "已準備辨識（第 5 題接模型）"
-                        }
-                    },
+                    onClick = { recognizeDrawing() },
+                    enabled = !isRecognizing,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5C5470))
                 ) {
-                    Text(text = "辨識", color = Color.White)
+                    Text(text = if (isRecognizing) "辨識中..." else "辨識", color = Color.White)
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Button(
@@ -216,12 +318,18 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                         .pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { offset ->
-                                    currentPoints = listOf(offset)
+                                    currentPoints = listOf(
+                                        TimedPoint(offset.x, offset.y, System.currentTimeMillis())
+                                    )
                                     strokeVersion++
                                 },
                                 onDrag = { change, _ ->
                                     change.consume()
-                                    currentPoints = currentPoints + change.position
+                                    currentPoints = currentPoints + TimedPoint(
+                                        change.position.x,
+                                        change.position.y,
+                                        System.currentTimeMillis()
+                                    )
                                     strokeVersion++
                                 },
                                 onDragEnd = {
@@ -238,7 +346,6 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                             )
                         }
                 ) {
-                    // 讀取 strokeVersion 確保筆畫即時重繪
                     @Suppress("UNUSED_EXPRESSION")
                     strokeVersion
 
@@ -249,23 +356,12 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                     )
 
                     for (stroke in completedStrokes) {
-                        val path = stroke.points.toComposePath()
-                        if (path != null) {
-                            drawPath(
-                                path = path,
-                                color = Color.Black,
-                                style = strokeStyle
-                            )
+                        stroke.points.toComposePath()?.let { path ->
+                            drawPath(path = path, color = Color.Black, style = strokeStyle)
                         }
                     }
-
-                    val activePath = currentPoints.toComposePath()
-                    if (activePath != null) {
-                        drawPath(
-                            path = activePath,
-                            color = Color.Black,
-                            style = strokeStyle
-                        )
+                    currentPoints.toComposePath()?.let { path ->
+                        drawPath(path = path, color = Color.Black, style = strokeStyle)
                     }
                 }
             }
@@ -273,12 +369,13 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
     }
 }
 
-private fun List<Offset>.toComposePath(): Path? {
+private fun List<TimedPoint>.toComposePath(): Path? {
     if (isEmpty()) return null
     return Path().apply {
         moveTo(first().x, first().y)
         for (i in 1 until size) {
-            lineTo(this@toComposePath[i].x, this@toComposePath[i].y)
+            val pt = this@toComposePath[i]
+            lineTo(pt.x, pt.y)
         }
     }
 }
