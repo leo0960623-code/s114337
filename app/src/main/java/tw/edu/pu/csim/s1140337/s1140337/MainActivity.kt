@@ -81,7 +81,7 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
             .fillMaxSize()
             .padding(12.dp)
     ) {
-        // 左側：標題、說明與可捲動動物清單
+        // 左側：標題、作答提示與可上下捲動動物清單
         Column(
             modifier = Modifier
                 .weight(0.30f)
@@ -96,11 +96,12 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "上下捲動，點選動物",
-                fontSize = 15.sp,
-                color = Color(0xFF333333)
+                text = "請畫出 ${selectedAnimal.zhName} (${selectedAnimal.label})",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF111111)
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -108,7 +109,7 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                 contentPadding = PaddingValues(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                items(animals) { animal ->
+                items(animals, key = { it.label }) { animal ->
                     val isSelected = animal.label == selectedAnimal.label
                     Box(
                         modifier = Modifier
@@ -121,6 +122,7 @@ fun AnimalDoodleLayoutScreen(studentName: String) {
                             )
                             .clickable {
                                 selectedAnimal = animal
+                                statusText = "請在畫布塗鴉，再按「辨識」"
                             },
                         contentAlignment = Alignment.Center
                     ) {
